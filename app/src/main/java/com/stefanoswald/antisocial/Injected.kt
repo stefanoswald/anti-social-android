@@ -419,11 +419,9 @@ object Injected {
         // also names the link. This listens on the window, ahead of the page's
         // own handlers, and ignores clicks the page makes up itself.
         var lastTapAt = 0;
-        var lastTapPoint = null;
         window.addEventListener("click", function (event) {
             if (!isReal(event)) { return; }
             lastTapAt = Date.now();
-            lastTapPoint = { x: event.clientX, y: event.clientY, at: lastTapAt };
             var target = event.target;
             var anchor = target && target.closest ? target.closest("a[href]") : null;
             var href = anchor ? anchor.href : "";
@@ -432,7 +430,6 @@ object Injected {
                 var info = postInfo(href);
                 if (info) { tapped[info.key] = Date.now(); }
             }
-            tapForVideo(target);
             post({ type: "tap", href: href });
         }, true);
 
@@ -595,19 +592,21 @@ object Injected {
 
         // ---------------------------------------------------------------- video
 
-        // One video at a time. The first video you play on a page plays. If
-        // another one starts by itself (the next one in a viewer, or the player
-        // moving on after the first one ended), it is stopped and the app tells
-        // you. Opening another page, or tapping outside a viewer on a page that
-        // is not a video, lets the next video you pick play.
-        var gate = { video: null, src: "", ended: false, length: 0 };
+        // One video at a time. The first video you play on a page plays, and
+        // you can pause it, replay it, or watch it to the end. Any other video
+        // on that page stays stopped, even if you tap it, and it is hidden, so
+        // scrolling on to the next one leads nowhere. Going back and opening the
+        // next video you want (a new page) starts over.
+        var gate = { video: null, src: "", ended: false, length: 0, at: 0 };
+        var stopped = [];
         var lastVideoNotice = 0;
         function resetVideo(why) {
             if (gate.video) { note("video", "reset, " + why); }
-            gate.video = null;
-            gate.src = "";
-            gate.ended = false;
-            gate.length = 0;
+            gate = { video: null, src: "", ended: false, length: 0, at: 0 };
+            for (var i = 0; i < stopped.length; i++) {
+                try { stopped[i].style.removeProperty("visibility"); } catch (e) {}
+            }
+            stopped = [];
         }
         function sourceOf(video) { return String(video.currentSrc || video.src || ""); }
         function lengthOf(video) {
@@ -621,54 +620,53 @@ object Injected {
             var box = video.getBoundingClientRect();
             return box.width < 120 && box.height < 120;
         }
-        // A tap that landed on this video in the last moment or two: you picked it.
-        function tappedOn(video) {
-            if (!lastTapPoint || Date.now() - lastTapPoint.at > 1500) { return false; }
-            var box = video.getBoundingClientRect();
-            return lastTapPoint.x >= box.left - 8 && lastTapPoint.x <= box.left + box.width + 8 &&
-                lastTapPoint.y >= box.top - 8 && lastTapPoint.y <= box.top + box.height + 8;
-        }
-        function tapForVideo(target) {
-            var info = here();
-            if (info && info.video) { return; }
-            var inViewer = target && target.closest ? target.closest('[role="dialog"]') : null;
-            if (!inViewer) { resetVideo("tap"); }
-        }
         function videoAllowed(video) {
-            if (!gate.video || tappedOn(video)) { return true; }
+            if (!gate.video) { return true; }
             if (video === gate.video) {
                 var src = sourceOf(video);
                 if (!gate.src || !src || src === gate.src) { return true; }
-                // The same player with a new video in it. Fine while the first
-                // one plays (a sharper copy, say). After it ended, the player is
-                // moving on to the next one.
-                return !gate.ended;
+                // The same player with a new video in it. A player swaps in a
+                // sharper copy only while it starts up. Later, it is the next
+                // video.
+                return !gate.ended && Date.now() - gate.at < 4000;
             }
-            // Another player with the same video in it, like a bigger player.
+            // Another player with exactly this video in it, after the first
+            // player stopped or went away (a bigger player, say).
             var length = lengthOf(video);
-            return !gate.ended && length > 0 && gate.length > 0 && Math.abs(length - gate.length) < 0.75;
+            var firstGone = !gate.video.isConnected || gate.video.paused;
+            return firstGone && !gate.ended && length > 0 && gate.length > 0 && Math.abs(length - gate.length) < 0.25;
         }
-        function onVideoPlay(event) {
-            var video = event.target;
-            if (!video || video.tagName !== "VIDEO" || window.__as_hidden) { return; }
-            if (!window.__as_cfg || isMine(here()) || notAVideo(video)) { return; }
-            if (videoAllowed(video)) {
-                if (gate.video !== video) { note("video", "plays"); }
-                if (gate.video !== video || sourceOf(video) !== gate.src) { gate.ended = false; }
-                gate.video = video;
-                var src = sourceOf(video);
-                if (src) { gate.src = src; }
-                var length = lengthOf(video);
-                if (length) { gate.length = length; }
-                return;
-            }
+        function stopVideo(video) {
             try { video.pause(); } catch (e) {}
+            if (stopped.indexOf(video) === -1) {
+                stopped.push(video);
+                video.style.setProperty("visibility", "hidden", "important");
+            }
             note("video", "stopped a second one");
             var now = Date.now();
             if (now - lastVideoNotice > 4000) {
                 lastVideoNotice = now;
                 post({ type: "video-blocked", url: location.href });
             }
+        }
+        function onVideoPlay(event) {
+            var video = event.target;
+            if (!video || video.tagName !== "VIDEO" || window.__as_hidden) { return; }
+            if (!window.__as_cfg || isMine(here()) || notAVideo(video)) { return; }
+            if (!videoAllowed(video)) {
+                stopVideo(video);
+                return;
+            }
+            if (gate.video !== video) {
+                note("video", "plays");
+                gate.at = Date.now();
+                gate.ended = false;
+            }
+            gate.video = video;
+            var src = sourceOf(video);
+            if (src) { gate.src = src; }
+            var length = lengthOf(video);
+            if (length) { gate.length = length; }
         }
         document.addEventListener("play", onVideoPlay, true);
         document.addEventListener("playing", onVideoPlay, true);
@@ -722,18 +720,22 @@ object Injected {
             return el.tagName === "INPUT" && !/^(checkbox|radio|button|submit|reset|range|file|color|image|hidden)${'$'}/i.test(el.type || "");
         }
 
-        // Where your finger is, and which way it last moved. Pulling the page
-        // down with your finger is you scrolling up.
+        // Where your finger is, and which way it moved over the whole touch.
+        // Pulling the page down with your finger is you scrolling up. The whole
+        // touch counts, not its last moment, because a finger often slips back
+        // a little as it lifts off a swipe.
         var touching = false;
-        var touchY = 0;
         var touchStartY = 0;
+        var touchNowY = 0;
         var touchStartAt = 0;
         var lastTouchAt = 0;
         var lastTouchEnd = 0;
-        var fingerDir = "";
+        var lastPull = "";
         var blurredThisTouch = false;
+        function pullOf(distance) { return distance > 12 ? "down" : (distance < -12 ? "up" : ""); }
         function youScrollUp(now) {
-            return fingerDir === "down" && (touching || now - lastTouchEnd < 3000);
+            if (touching) { return pullOf(touchNowY - touchStartY) === "down"; }
+            return lastPull === "down" && now - lastTouchEnd < 3000;
         }
 
         var lastScrollCall = null;
@@ -781,7 +783,7 @@ object Injected {
             if (!isReal(event)) { return; }
             var y = event.touches && event.touches[0] ? event.touches[0].clientY : 0;
             touching = true;
-            touchY = y;
+            touchNowY = y;
             touchStartY = y;
             touchStartAt = Date.now();
             lastTouchAt = touchStartAt;
@@ -790,11 +792,8 @@ object Injected {
         window.addEventListener("touchmove", function (event) {
             if (!isReal(event)) { return; }
             lastTouchAt = Date.now();
-            var y = event.touches && event.touches[0] ? event.touches[0].clientY : touchY;
-            if (Math.abs(y - touchY) >= 2) {
-                fingerDir = y > touchY ? "down" : "up";
-                touchY = y;
-            }
+            var y = event.touches && event.touches[0] ? event.touches[0].clientY : touchNowY;
+            touchNowY = y;
             if (blurredThisTouch || !onMarketplace() || Math.abs(y - touchStartY) < 12) { return; }
             if (/^\/marketplace\/create/i.test(location.pathname)) { return; }
             var el = document.activeElement;
@@ -815,6 +814,7 @@ object Injected {
         window.addEventListener("submit", keyDone, true);
         function touchDone(event) {
             if (!isReal(event)) { return; }
+            if (touching) { lastPull = pullOf(touchNowY - touchStartY); }
             touching = false;
             lastTouchEnd = Date.now();
             lastTouchAt = lastTouchEnd;
@@ -822,42 +822,76 @@ object Injected {
         window.addEventListener("touchend", touchDone, { capture: true, passive: true });
         window.addEventListener("touchcancel", touchDone, { capture: true, passive: true });
 
+        // The screen's size and zoom. A change right before a jump is a clue.
+        var lastScreen = "";
+        var lastScreenAt = 0;
+        var lastScreenNote = 0;
+        function screenNow() {
+            var vv = window.visualViewport;
+            return Math.round(window.innerWidth || 0) + "x" + Math.round(window.innerHeight || 0) +
+                (vv && vv.scale ? ", zoom " + Math.round(vv.scale * 100) / 100 : "");
+        }
+        // Written down at most once a second, so a bar sliding away while you
+        // scroll does not fill the list.
+        function screenChanged() {
+            var now = screenNow();
+            if (now === lastScreen) { return; }
+            if (lastScreen && onMarketplace()) {
+                lastScreenAt = Date.now();
+                if (lastScreenAt - lastScreenNote > 1000) {
+                    lastScreenNote = lastScreenAt;
+                    note("screen", lastScreen + " to " + now);
+                }
+            }
+            lastScreen = now;
+        }
+        lastScreen = screenNow();
+        window.addEventListener("resize", screenChanged, true);
+        if (window.visualViewport && window.visualViewport.addEventListener) {
+            window.visualViewport.addEventListener("resize", screenChanged);
+        }
+
         var scrollState = { y: 0, at: 0 };
         var pageTall = 0;
         var pageTallAt = 0;
+        var listingsShown = 0;
         var upRun = null;
-        // The first few listings on the page. The same listings after a trip
-        // to the top means the page jumped. New ones mean new results.
-        var listings = "";
-        function firstListings() {
-            var links = document.querySelectorAll('[role="main"] a[href*="/marketplace/item/"]');
-            var ids = [];
-            for (var i = 0; i < links.length && ids.length < 3; i++) {
-                var m = String(links[i].getAttribute("href") || "").match(/\/marketplace\/item\/(\d+)/);
-                if (m) { ids.push(m[1]); }
-            }
-            return ids.join(",");
+        function countListings() {
+            return document.querySelectorAll('[role="main"] a[href*="/marketplace/item/"]').length;
         }
         var lastJumpPost = 0;
+        // Puts the page back where you were. Facebook sometimes empties the
+        // list back to its first few listings when it jumps, so the old spot is
+        // gone. Going to the end of the list makes Facebook load more again, so
+        // the app keeps going down until you are back, or until the list stops
+        // growing.
         function restore(target) {
             restoring = true;
             var started = Date.now();
             var urlAt = lastUrlAt;
-            var shown = firstListings();
+            var keyAt = lastKeyAt;
+            var tall = pageHeight();
+            var grewAt = started;
             function finish(how) {
                 restoring = false;
                 scrollState = { y: pageY(), at: Date.now() };
                 note("jump", how);
             }
             (function again() {
-                // New results arrived, or you moved: leave the page alone.
-                if (shown !== "" && firstListings() !== shown) { finish("new listings, left alone"); return; }
-                if (Date.now() - started > 3000 || touchStartAt > started || lastUrlAt !== urlAt) { finish("could not put back"); return; }
-                if (pageHeight() - (window.innerHeight || 0) >= target - 20) {
-                    window.scrollTo(0, target);
+                var now = Date.now();
+                if (touchStartAt > started || lastUrlAt !== urlAt || lastKeyAt !== keyAt) { finish("left alone, you moved"); return; }
+                var height = pageHeight();
+                if (height > tall + 50) {
+                    tall = height;
+                    grewAt = now;
                 }
+                window.scrollTo(0, Math.min(target, Math.max(0, height - (window.innerHeight || 0))));
                 if (Math.abs(pageY() - target) < 40) { finish("put back"); return; }
-                setTimeout(again, 100);
+                if (now - started > 12000 || now - grewAt > 3000) {
+                    finish("could not put back, the page is " + Math.round(height) + " tall");
+                    return;
+                }
+                setTimeout(again, 250);
             })();
         }
         function onPageScroll() {
@@ -874,9 +908,14 @@ object Injected {
                 return;
             }
             if (now - pageTallAt > 500 && !upRun) {
-                pageTall = pageHeight();
+                var height = pageHeight();
+                var shown = countListings();
+                if (pageTall && height < pageTall - 1500) {
+                    note("page", "shrank from " + Math.round(pageTall) + " to " + Math.round(height) + ", listings " + listingsShown + " to " + shown);
+                }
+                pageTall = height;
+                listingsShown = shown;
                 pageTallAt = now;
-                listings = firstListings();
             }
             if (y > before.y + 1) {
                 upRun = null;
@@ -884,7 +923,7 @@ object Injected {
             }
             if (y >= before.y - 1) { return; }
             if (!upRun) {
-                upRun = { from: before.y, at: before.at || now, tall: pageTall, listings: listings, steps: 0, you: false };
+                upRun = { from: before.y, at: before.at || now, tall: pageTall, shown: listingsShown, steps: 0, you: false };
             }
             upRun.steps++;
             if (youScrollUp(now)) { upRun.you = true; }
@@ -892,11 +931,15 @@ object Injected {
             var run = upRun;
             upRun = null;
             // A move you made: your finger, a tap, typing, or new results (a new
-            // search or filter, or different listings at the top).
-            var newListings = run.listings !== "" && firstListings() !== run.listings;
-            if (run.you || now - startedAt < 1500 || now - lastTapAt < 1500 || now - lastKeyAt < 5000 ||
-                now - lastNewResultsAt < 5000 || newListings) {
-                note("scroll-top", "from " + Math.round(run.from));
+            // search or filter changes the address).
+            var yours = [];
+            if (run.you) { yours.push("finger"); }
+            if (now - startedAt < 1500) { yours.push("page just opened"); }
+            if (now - lastTapAt < 1500) { yours.push("tap"); }
+            if (now - lastKeyAt < 5000) { yours.push("typing"); }
+            if (now - lastNewResultsAt < 5000) { yours.push("new search"); }
+            if (yours.length) {
+                note("scroll-top", "from " + Math.round(run.from) + ", " + yours.join(" and "));
                 return;
             }
             var call = lastScrollCall && lastScrollCall.at >= run.at - 300 ? lastScrollCall.what : "";
@@ -904,11 +947,15 @@ object Injected {
             // A smooth trip to the top with neither may be a tap on the phone's
             // status bar, so that one is left alone.
             var putBack = run.steps === 1 || !!call;
+            var height = pageHeight();
             var detail = "from " + Math.round(run.from) + " to " + Math.round(y) +
                 (run.steps === 1 ? " at once" : " in " + run.steps + " steps") +
-                ", page " + Math.round(run.tall) + " tall, now " + Math.round(pageHeight()) +
+                ", page " + Math.round(run.tall) + " tall, now " + Math.round(height) +
+                ", listings " + run.shown + " to " + countListings() +
+                ", screen " + screenNow() +
                 ", focus " + describe(document.activeElement) +
                 (call ? ", after " + call : "") +
+                (now - lastScreenAt < 2000 ? ", screen changed" : "") +
                 (now - lastUrlAt < 5000 ? ", address changed" : "") +
                 (touching ? ", finger on screen" : "") +
                 (putBack ? ", put back" : ", left alone");
@@ -1131,27 +1178,29 @@ object Injected {
                 }
             }
 
-            // Marketplace ads. Every listing sits in a grid cell, and each row of the
-            // grid keeps its own <style> tags next to the cells. An ad's cell links out
-            // through l.facebook.com and holds no listing. Ads made Marketplace jump
-            // back to the top while scrolling, so they are taken out.
-            // Returns the cell to hide, false when the link is not an ad cell, or null
-            // when it cannot tell yet (the page has not laid it out).
+            // Marketplace ads. Every listing sits in its own cell, in a grid on a
+            // wide screen or one under the other on a narrow one. An ad's cell links
+            // out through l.facebook.com and holds no listing. The ad's cell is the
+            // biggest part of the page around the ad link that holds no listing.
+            // Ads made Marketplace jump back to the top while scrolling, so they are
+            // taken out. Returns the cell to hide, false when the link is not an ad,
+            // or null when it cannot tell yet (no listings around it so far).
+            var listing = 'a[href*="/marketplace/item/"]';
             function adCell(link) {
                 var el = link;
-                for (var depth = 0; depth < 24 && el && el.parentElement; depth++) {
+                for (var depth = 0; depth < 30 && el && el.parentElement; depth++) {
                     var parent = el.parentElement;
-                    for (var c = parent.firstElementChild; c; c = c.nextElementSibling) {
-                        if (c.tagName !== "STYLE") { continue; }
-                        if (el.querySelector('a[href*="/marketplace/item/"]')) { return false; }
-                        var width = el.getBoundingClientRect().width;
-                        var rowWidth = parent.getBoundingClientRect().width;
-                        if (!width || !rowWidth) { return null; }
-                        return width > rowWidth * 0.6 ? false : el;
+                    if (parent.matches && parent.matches('[role="main"]')) { return null; }
+                    if (parent.querySelector(listing)) {
+                        // A link right inside a listing belongs to that listing.
+                        if (depth === 0) { return false; }
+                        if (el.querySelector('input, textarea, [role="search"], [role="navigation"], [role="banner"]')) { return false; }
+                        var height = el.getBoundingClientRect().height;
+                        return height > (window.innerHeight || 800) * 3 ? false : el;
                     }
                     el = parent;
                 }
-                return false;
+                return null;
             }
 
             // A hidden ad's video never plays or loads in the background.
@@ -1319,7 +1368,11 @@ object Injected {
             title: document.title,
             scrolledTo: Math.round(window.pageYOffset || 0),
             pageHeight: root ? root.scrollHeight : 0,
+            screenWidth: window.innerWidth,
             screenHeight: window.innerHeight,
+            pageWidth: document.documentElement ? document.documentElement.clientWidth : 0,
+            zoom: window.visualViewport ? Math.round(window.visualViewport.scale * 100) / 100 : null,
+            listingsShown: document.querySelectorAll('[role="main"] a[href*="/marketplace/item/"]').length,
             focus: focus,
             adsHidden: window.__as_adsHidden || 0,
             stopsShort: !!document.getElementById("__as_fence"),

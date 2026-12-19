@@ -36,13 +36,15 @@ profile never turns into a feed of their posts.
 
 ### One video at a time
 
-A video opens when you tap it, and you can watch it all the way through. Then
-you go back to pick another one.
+A video opens when you tap it, and you can watch it all the way through, pause
+it, or replay it. Then you go back to pick another one.
 
-- Tapping another video from a video page is blocked. Tapping it from a chat,
-  your alerts, or a profile works.
-- If a player starts a second video by itself (the next one in a viewer, or the
-  player moving on after the first one ends), the app stops it and says so.
+- Once a video has played on a page, every other video on that page stays
+  stopped and hidden, even if you tap it: the next one in a viewer, a player
+  moving on after the first video ends, or the next one you scroll to.
+- Tapping another video from a video page is blocked too.
+- Going back to a chat, your alerts, or a profile, then tapping the next
+  video, opens it.
 - Someone else's video page stops after a short scroll, like a profile.
 - Your own videos always play.
 
@@ -140,9 +142,12 @@ through `l.facebook.com` and holds no listing, which is how the app tells them
 apart (see `hidingScript` in `Injected.kt`).
 
 When Marketplace jumps back to the top of the results by itself, the page puts
-you back where you were, and the jump goes into Diagnostics with what led up to
-it. A move you made (your finger, a tap, a new search) is never undone.
-Scrolling also takes the focus off the search box.
+you back where you were. If Facebook emptied the list back to its first
+listings, the app goes to the end of the list and lets Facebook load more
+until you are back. The jump goes into Diagnostics with what led up to it. A
+move you made (your finger, a tap, typing, a new search) is never undone.
+Scrolling also takes the focus off the search box. Ads are found in a grid and
+in a one-listing-per-row list alike.
 
 ## Your username
 
